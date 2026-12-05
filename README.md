@@ -1,165 +1,177 @@
-# 🤖 ChatBuddy
-
 <div align="center">
 
-**100% Offline AI Travel Companion & Local Assistant for Android**<br/>
-*Two-Way Live Voice Translation (SayMi/Timekettle-style), Offline RAG Knowledge, Camera OCR, and On-Device LLM*
+<img src="preview/chatbuddy-banner.png" alt="ChatBuddy — Local-First Offline AI Travel Companion for Android" width="100%" />
 
-[![Version](https://img.shields.io/badge/Version-v0.2.0-brightgreen.svg?style=for-the-badge&logo=android)](https://github.com/Adrian463588/ChatBuddy/releases/tag/v0.2.0)
-[![Direct Download APK](https://img.shields.io/badge/Download-APK%20(v0.2.0)-blue.svg?style=for-the-badge&logo=android)](https://github.com/Adrian463588/ChatBuddy/releases/download/v0.2.0/ChatBuddy-v0.2.0.apk)
-[![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=for-the-badge)](LICENSE)
-[![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B%20(API%2026%2B)-blueviolet.svg?style=for-the-badge&logo=android)](https://android.com)
+<br/><br/>
 
----
+[![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-7BC7AD?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com)
+[![Kotlin & Compose](https://img.shields.io/badge/Kotlin%202.0-Jetpack%20Compose-8FAEF5?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
+[![Releases](https://img.shields.io/badge/GitHub-Releases-B59EF0?style=for-the-badge&logo=github&logoColor=white)](https://github.com/Adrian463588/ChatBuddy/releases)
+[![License](https://img.shields.io/badge/License-Apache%202.0-F2B59B?style=for-the-badge)](https://www.apache.org/licenses/LICENSE-2.0)
 
-### 📥 Unduh Langsung APK Terbaru (v0.2.0)
-Klik tombol di bawah untuk mendownload installer APK langsung ke HP Android Anda:
+**A local-first offline AI travel companion for Android.**<br/>
+Private LLM chat, document Q&A (RAG), two-way live voice & text translation, and camera OCR — running right on your phone.
 
-[![Download APK Button](https://img.shields.io/badge/UNDUH%20APK%20SEKARANG-ChatBuddy--v0.2.0.apk-success?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Adrian463588/ChatBuddy/releases/download/v0.2.0/ChatBuddy-v0.2.0.apk)
+[Features](#what-you-can-do) · [Screenshots](#screenshots) · [Quick Start](#quick-start-for-users) · [AI Models](#on-device-models--storage) · [Build & Test](#build--test-for-developers)
 
-**Link Alternatif / Semua Versi:** [Halaman GitHub Releases](https://github.com/Adrian463588/ChatBuddy/releases/latest)
-
-#### 🚀 Cara Pasang Cepat di HP Android:
-1. Klik **[Unduh ChatBuddy-v0.2.0.apk](https://github.com/Adrian463588/ChatBuddy/releases/download/v0.2.0/ChatBuddy-v0.2.0.apk)** di atas melalui browser HP Anda.
-2. Setelah selesai, buka notifikasi unduhan lalu pilih **Install** *(Jika muncul peringatan keamanan, izinkan "Install unknown apps / Izinkan dari sumber ini")*.
-3. Buka ChatBuddy, berikan izin mikrofon/penyimpanan, dan aplikasi langsung siap digunakan **100% offline tanpa kuota internet**!
-
----
 </div>
 
-## 📸 Tangkapan Layar Aplikasi (Samsung Galaxy S20 Ultra)
+---
 
-Berikut adalah tangkapan layar langsung dari perangkat fisik nyata (**Samsung Galaxy S20 Ultra `SM-G988B`**, Android 13):
+## What You Can Do
+
+ChatBuddy is built for privacy and offline reliability. After initial model setup, AI chat, document retrieval, voice transcription, translation, and text recognition run **on-device** without sending your documents or conversations to cloud AI servers.
+
+### Private AI Chat & Document Q&A (Local RAG)
+- **On-Device LLM**: Chat offline with **Gemma 4 E2B IT** via `llama.cpp` JNI with token-by-token streaming, mid-stream **Stop** control, and **Clear chat**.
+- **Ask Your Own Documents**: Index **PDF, DOCX, and TXT** files (up to 200 MB per file via bounded streaming) using **all-MiniLM-L6-v2** ONNX embeddings and **sqlite-vec** (with automatic Room exact-cosine fallback), complete with source citations.
+- **Customizable Personas**: Choose from 4 ready-to-use templates (**Sunny Companion**, **Study Buddy**, **Practical Guide**, **Translation Helper**) or create your own system prompt, temperature, top-P, and token limit.
+- **Optional Web Fallback (Opt-In)**: Off by default or toggleable per session — when local documents don't have the answer and you explicitly enable web fallback, only your question is sent over HTTPS (via Wikipedia or an optional user-supplied Brave Search key).
+
+### Two-Way Live Voice & Text Translation
+- **Manual & Automatic Conversation Modes**:
+  - **Manual**: One microphone per language for clear turn-taking.
+  - **Automatic**: Continuous listening where Whisper detects which of your two selected languages was spoken (no blind alternating turns).
+- **Silero Neural VAD v6.2 + Whisper**: Uses complete neural VAD frames with pre-roll, hysteresis, and a 1.6s sentence-end pause so brief thinking pauses don't cut off sentences and silence never triggers fake translations.
+- **Offline Text Translation & Voice Playback**: Powered by **Google ML Kit** offline language packs (50+ languages), searchable dropdowns, Room dialogue history, and single-owner **offline Android TTS** with echo/self-transcription suppression.
+- **Works With Ordinary Hardware**: Designed for your phone's mic or standard Android Bluetooth headsets — no proprietary translator earbuds required.
+
+### Camera & Photo OCR + Live Translation
+- **Scan Real-World Text Offline**: Extract **Latin, Chinese, Japanese, and Korean** text via **CameraX** or your photo gallery using bundled ML Kit recognizers.
+- **Live AR & Freeze Frame**: Preview detected bounding boxes or inline translated text overlays, freeze a frame to read comfortably, copy text, speak translations aloud, or send extracted text straight to **Chat** or **Translate**.
+
+### Persistent Storage (Android SAF)
+- **Keep Multi-GB Models Outside App Private Storage**: Pick your own folder via Android's Storage Access Framework (SAF).
+- **Resumable Verified Downloads**: WorkManager downloads support pause/resume via HTTP `Range`, `.tmp` atomic writes, and SHA-256 checksum verification before activation.
+
+---
+
+## Screenshots
+
+Captured on a physical **Samsung Galaxy S20 Ultra (`SM-G988B`, Android 13)** from the live application (with no private dialogue content shown):
 
 <div align="center">
 
-| 🎙️ Mode Mendengarkan (Silero Neural VAD) | 💬 Riwayat Percakapan 2-Arah (SayMi Style) | 🔊 Pemutaran TTS Offline Aktif |
+| Live Translation (Portrait) | Active Listening Mode | Live Translation (Landscape) |
 |:---:|:---:|:---:|
-| <img src="preview/chatbuddy-translate-saymi-listening.png" width="260" alt="Silero Neural VAD Listening Mode" /> | <img src="preview/chatbuddy-translate-saymi-history.png" width="260" alt="SayMi Style Two-Way Conversation" /> | <img src="preview/chatbuddy-translate-saymi-tts.png" width="260" alt="Offline TTS Audio Playback" /> |
-| *Deteksi vokal cerdas Silero VAD v5 dengan visualizer gelombang suara.* | *Gelembung dialog 2 penutur dengan kontrol suara ganda Asli & Terjemahan.* | *Pemutaran instan suara Bahasa Indonesia / Inggris secara offline.* |
+| <img src="preview/chatbuddy-voice-portrait-20261007.png" width="230" alt="Two-way voice translation screen in portrait mode" /> | <img src="preview/chatbuddy-voice-listening-20261007.png" width="230" alt="Active Indonesian microphone listening state" /> | <img src="preview/chatbuddy-voice-landscape-20261007.png" width="320" alt="Adaptive landscape layout with navigation rail" /> |
+| *Two-way manual/automatic controls with saved history placed at the end.* | *Live speech capture indicator with stop control.* | *Responsive wide layout with NavigationRail.* |
 
 </div>
 
-<br>
+<br/>
 
 <div align="center">
 
-| 🤖 Asisten AI ChatBuddy & Dokumen RAG | 🌐 Pengaturan Bahasa & Audio |
+| Camera & Photo OCR | Settings & SAF Model Manager |
 |:---:|:---:|
-| <img src="preview/chatbuddy-device.png" width="260" alt="ChatBuddy Local RAG Companion" /> | <img src="preview/chatbuddy-translate-device.png" width="260" alt="Language Selection & Dual Audio" /> |
-| *Tanya jawab dokumen lokal via embedding MiniLM & sqlite-vec.* | *Pilihan pasangan bahasa interaktif dengan dukungan audio dua arah.* |
+| <img src="preview/chatbuddy-ocr-device.png" width="240" alt="OCR camera and gallery screen" /> | <img src="preview/chatbuddy-settings-device.png" width="240" alt="SAF storage and AI model download manager" /> |
+| *On-device gallery and CameraX text extraction.* | *Persistent SAF storage and verified model downloads.* |
 
 </div>
 
 ---
 
-## 🌟 Fitur Unggulan
+## Quick Start (For Users)
 
-### 1. 🎙️ Live Two-Way Conversation Translation (Gaya SayMi / Timekettle)
-- **AI Companion untuk Traveling Tanpa Device Khusus**: Berbicara langsung dengan lawan bicara di mana saja tanpa perlu membeli earphone translator mahal (seperti Timekettle) atau perangkat khusus. Cukup gunakan mikrofon ponsel atau earphone Bluetooth TWS standar apa pun.
-- **Silero Neural VAD v5 On-Device (~2.3 MB)**:
-  - Menggantikan algoritma energi lama dengan deep neural network LSTM berakurasi tinggi.
-  - Kebal terhadap desau AC, kipas angin, sentuhan bodi ponsel, maupun hembusan napas.
-  - **Jeda Bicara Alami (1200ms)**: Tidak memotong kalimat di tengah jalan saat Anda berpikir sejenak.
-  - **Eliminasi Terjemahan Palsu**: Suara hening tidak akan pernah memicu transkripsi halusinasi.
-- **Kontrol Audio Ganda (Dual Playback Chips)**:
-  - Setiap kartu percakapan menyediakan 2 tombol suara mandiri:
-    - **`🔊 Asli`**: Memutar audio teks bahasa asal yang diucapkan pembicara.
-    - **`🔊 Terjemahan`**: Memutar audio hasil terjemahan untuk lawan bicara.
-- **Riwayat Dialog Otomatis**: Riwayat percakapan ditumpuk rapi di bagian bawah layar dengan auto-scroll ke giliran paling akhir.
-
-### 2. 📚 Offline Document RAG (Retrieval-Augmented Generation)
-- **100% Pemrosesan Lokal**: Membaca dokumen TXT, PDF, dan DOCX tanpa mengunggah sebutir data pun ke cloud.
-- **On-Device Embedding**: Model `all-MiniLM-L6-v2` INT8 quantized (~23 MB) berjalan via ONNX Runtime Mobile (`IntraOpNumThreads = 2`).
-- **Vector Database On-Device**: Pencarian kemiripan semantik berbasis `sqlite-vec` bawaan C++ dengan fallback exact cosine similarity di Room Database.
-- **Web Fallback Opsional**: Jika pengguna mengaktifkan toggle `Search web if local sources miss`, pencarian HTTPS hanya dilakukan jika tidak ditemukan bukti pada dokumen lokal.
-
-### 3. 👁️ Live Camera OCR & Image Translation
-- Deteksi teks pada kamera secara real-time menggunakan Google ML Kit On-Device Text Recognition.
-- Overlay kotak bounding box langsung di atas frame video dengan terjemahan instan.
-
-### 4. 🧠 On-Device LLM (llama.cpp JNI)
-- Inferensi Large Language Model (Gemma 4 E2B IT `Q4_0`) dijalankan langsung di CPU perangkat Android via JNI C++ bindings.
-- Streaming token demi token secara real-time ke Jetpack Compose UI.
-
-### 5. 🔒 Storage Access Framework (SAF) & Privacy-First
-- File model AI dan dokumen pengguna disimpan di direktori SAF pilihan pengguna, sehingga data tetap aman dan **tidak terhapus** saat aplikasi di-update atau di-uninstall.
+1. **Get the App**
+   - Download the latest published APK from [GitHub Releases](https://github.com/Adrian463588/ChatBuddy/releases), or build the latest source from `main` using the [Build Guide](#build--test-for-developers) below.
+2. **Choose a Storage Folder (SAF)**
+   - Open **Settings** (or the onboarding prompt) and tap **Choose SAF folder**. ChatBuddy saves models and indexed collections inside this folder outside app-private storage.
+   - *Reinstall tip:* If you reinstall ChatBuddy, re-select the same folder in Settings so Android re-grants read/write access to your existing model files.
+3. **Download the On-Device Models**
+   - In **Settings → AI model bundles**, download the models you want to use:
+     - **Gemma 4 E2B IT Q4_0** (~2.84 GB) — required for local AI Chat.
+     - **MiniLM L6 v2 INT8 + WordPiece vocab** (~23 MB) — required for local Document Q&A (RAG).
+     - **Whisper Base Q5_1** (~59.7 MB) or optional **Whisper Small Q5_1** (~190.1 MB) — required for live voice translation.
+4. **Download Translation Language Packs**
+   - Open **Translate**, pick your two languages, and tap **Download language packs**. Once finished, text and voice translation work offline.
+5. **Allow Permissions & Check Offline Voices**
+   - Grant **Microphone** access for voice translation and **Camera** access for live OCR.
+   - If voice playback says an offline voice is missing, tap **Open offline voice settings** and install offline voices (for example, English and Indonesian) in Android's Text-to-Speech settings.
 
 ---
 
-## 🏗️ Arsitektur Aplikasi
+## On-Device Models & Storage
 
-ChatBuddy dibangun dengan prinsip **Clean Architecture**, **SOLID**, dan pola **MVVM**:
+All downloadable model manifests, revisions, sizes, and SHA-256 checksums are pinned in [`model-manifest.json`](app/src/main/assets/model-manifest.json).
+
+| Component | Model / Runtime | Format & Size | Storage Location | License |
+|---|---|---|---|---|
+| **LLM (Chat)** | Gemma 4 E2B IT `Q4_0` | GGUF (~2.84 GB) | `SAF_PERSISTENT` | Apache-2.0 |
+| **Embeddings (RAG)** | all-MiniLM-L6-v2 INT8 ARM64 + Vocab | ONNX (~23.2 MB) | `SAF_PERSISTENT` | Apache-2.0 |
+| **Vector Store** | `sqlite-vec` (+ Room exact fallback) | Native C++ `.so` | Bundled in APK | MIT |
+| **Speech-to-Text** | Whisper Base `Q5_1` (optional Small `Q5_1`) | GGML (~59.7 / 190.1 MB) | `SAF_PERSISTENT` | MIT |
+| **Voice Activity (VAD)** | Silero VAD v6.2 | ONNX (~2.3 MB) | `APK_BUNDLED` | MIT |
+| **Translation** | Google ML Kit Translate | Language Packs | Play Services Managed | Apache-2.0 |
+| **Text Recognition (OCR)** | Google ML Kit (Latin / CJK) | On-Device Models | `APK_BUNDLED` | Apache-2.0 |
+| **Text-to-Speech (TTS)** | Installed offline Android TTS voices | System Engine | Engine-Managed | System / Engine |
+
+> `cacheDir` is used strictly as an optional verified runtime speed-up for native file loading; your SAF folder remains the durable source of truth.
+
+---
+
+## Architecture Overview
+
+ChatBuddy follows **Clean Architecture + MVVM** with **Dagger Hilt** dependency injection:
 
 ```text
-┌─────────────────────────────────────────────────────────────┐
-│               Jetpack Compose UI (Material 3)               │
-│               StateFlow & SharedFlow (MVI/MVVM)             │
-└──────────────────────────────┬──────────────────────────────┘
-                               │
-                               ▼
-┌─────────────────────────────────────────────────────────────┐
-│                     Domain Layer (UseCases)                 │
-│      Pure Kotlin, no Android framework dependencies         │
-└──────────────────────────────┬──────────────────────────────┘
-                               │
-                               ▼
-┌─────────────────────────────────────────────────────────────┐
-│                      Data & AI Layer                        │
-│ ┌──────────────────────┐  ┌──────────────────────────────┐  │
-│ │ Room Database        │  │ ONNX Runtime (Silero / MiniLM)│  │
-│ ├──────────────────────┤  ├──────────────────────────────┤  │
-│ │ SAF Model Store      │  │ llama.cpp & whisper.cpp JNI  │  │
-│ ├──────────────────────┤  ├──────────────────────────────┤  │
-│ │ ML Kit Offline Trans │  │ sqlite-vec C++ Extension     │  │
-│ └──────────────────────┘  └──────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────┘
+app/src/main/java/com/chatbuddy/
+├── presentation/   # Jetpack Compose UI (Material 3), ViewModels (StateFlow / SharedFlow)
+├── domain/         # Pure Kotlin models, repository interfaces, and single-purpose UseCases
+├── data/           # Room DB, SAF store, WorkManager downloader, Android audio/TTS, web boundary
+├── ai/             # llama.cpp JNI, whisper.cpp JNI, Silero ONNX VAD, MiniLM ONNX embedder
+├── di/             # Hilt dependency bindings & SQLite/sqlite-vec initialization
+└── utils/          # Formatting and async task helpers
 ```
 
----
-
-## 📦 Model AI yang Digunakan
-
-| Komponen | Model | Format & Ukuran | Penyimpanan | Lisensi |
-|---|---|---|---|---|
-| **VAD (Voice Activity Detection)** | Silero VAD v5 | ONNX (~2.3 MB) | Bundled di APK Assets | MIT |
-| **Speech-to-Text (STT)** | Whisper Base Q5_1 | GGUF (~57 MB) | SAF Directory | MIT |
-| **Text Embedding** | all-MiniLM-L6-v2 INT8 | ONNX (~23 MB) | SAF Directory | Apache-2.0 |
-| **Vector DB** | sqlite-vec | Native C++ (`.so`) | Bundled Native Lib | MIT |
-| **Large Language Model** | Gemma 4 E2B IT Q4_0 | GGUF (~1.5–2.8 GB) | SAF Directory | Gemma Terms |
-| **Translation & OCR** | Google ML Kit | On-Device Model Packs | Play Services Managed | Apache-2.0 |
+Key design documents:
+- Product Requirements: [`PRD.md`](PRD.md)
+- Visual & Anti-Slop Design Spec: [`DESIGN.md`](DESIGN.md)
+- Voice Translation Spec & Provenance: [`TECH-SPEC-VOICE-TRANSLATION.md`](architecture/TECH-SPEC-VOICE-TRANSLATION.md) · [`VOICE-MODEL-PROVENANCE.md`](architecture/VOICE-MODEL-PROVENANCE.md)
+- Verification & Traceability: [`VOICE-TRANSLATION-ACCEPTANCE.md`](architecture/VOICE-TRANSLATION-ACCEPTANCE.md) · [`TRACEABILITY.md`](architecture/TRACEABILITY.md)
 
 ---
 
-## 🛠️ Panduan Build Lokal (Developer)
+## Current Scope & Honest Limitations
 
-### Persyaratan:
-- **Android Studio**: Ladybug / Meerkat (2024.2+)
-- **JDK**: Eclipse Adoptium JDK 17 atau 21
-- **Android SDK**: `minSdk 26` (Android 8.0), `targetSdk 35` (Android 15)
-- **Android NDK**: `27.0.12077973`
-- **CMake**: `3.22.1`
+- **Single-Handset & Standard Headset Audio**: Ordinary TWS earbuds do **not** provide independent left/right microphone channels; ChatBuddy uses standard Android audio routing.
+- **Language Direction ≠ Speaker Diarization**: Automatic conversation mode detects spoken language per turn; acoustic speaker identity (`WeSpeaker` embeddings) is not yet shipped (`PENDING`).
+- **OCR vs. Scene Understanding**: Camera OCR extracts and translates text; general object detection (YOLO/MediaPipe) and scene description (Moondream) are not implemented (`PENDING`).
+- **Offline TTS Voices**: ChatBuddy uses installed non-network Android TTS voices rather than a bundled Indonesian Piper voice (blocked on upstream dataset redistribution licensing).
+- **Releases vs. `main`**: Published APKs on [GitHub Releases](https://github.com/Adrian463588/ChatBuddy/releases) correspond to tagged releases and may lag behind the newest commits on `main`.
 
-### Perintah Build:
+---
+
+## Build & Test (For Developers)
+
+### Requirements
+- **JDK**: 17 (Temurin / Adoptium recommended)
+- **Android SDK**: `compileSdk 35`, `targetSdk 35`, `minSdk 26` (Android 8.0+)
+- **Android NDK**: `27.0.12077973` & **CMake**: `3.22.1` (for `llama.cpp`, `whisper.cpp`, and `sqlite-vec`)
+- Local `local.properties` pointing to your Android SDK (gitignored)
+
+### Commands
+
+**Windows (PowerShell):**
+```powershell
+# Run unit tests, Android lint, and build debug + instrumentation APKs
+.\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+```
+
+**macOS / Linux:**
 ```bash
-# 1. Clone repositori
-git clone https://github.com/Adrian463588/ChatBuddy.git
-cd ChatBuddy
-
-# 2. Jalankan unit test
-./gradlew testDebugUnitTest
-
-# 3. Build APK Debug
-./gradlew assembleDebug
-
-# Output file APK:
-# app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
 ```
+
+Debug APKs are output to:
+- `app/build/outputs/apk/debug/app-debug.apk`
+- `app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk`
 
 ---
 
-## 📄 Lisensi & Kontributor
+## Privacy & License
 
-- **Pengembang Utama**: **Adrian Syah Abidin**
-- **Lisensi**: Proyek ini dilisensikan di bawah [Apache License 2.0](LICENSE).
-- **Model Lisensi**: Setiap model AI mempertahankan lisensi masing-masing sebagaimana tercantum pada tabel model di atas.
+- **Zero Telemetry**: No analytics SDKs, no cloud LLM inference, and no raw microphone audio or transcript logging.
+- **Application License**: Licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). Third-party models and native libraries keep their respective upstream licenses.
+- **Author**: Built by **Adrian Syah Abidin**.
