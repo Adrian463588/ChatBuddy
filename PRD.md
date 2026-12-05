@@ -471,3 +471,17 @@ transaction, so the user can start without authoring a system prompt.
   - https://cloud.google.com/vertex-ai/generative-ai/docs/learn/prompts/prompt-design-strategies
   - https://cloud.google.com/vertex-ai/generative-ai/docs/learn/prompts/system-instruction-introduction
   - https://learn.microsoft.com/en-us/microsoft-copilot-studio/guidance/cux-disambiguate-intent
+
+### 10.5 Natural offline travel conversation amendment — 2026-10-07
+
+F-02 includes a phone-only two-way conversation with ordinary Android audio routes, without requiring proprietary translator earbuds. Manual language microphones and continuous automatic language detection are separate modes. Automatic direction is not blind alternation and is not labeled acoustic diarization.
+
+- Capture/VAD must not silently drop audio while Whisper decodes. Partial reads are reassembled into complete neural VAD frames. Overload is bounded and reported.
+- Short thinking pauses remain within a turn; default finalization pause is 1.6 seconds. Long utterances use overlapping non-final decoding windows. A microphone-button stop preserves pending speech; navigation/cancellation safely discards it.
+- Silence must not invoke translation. VAD/model errors are distinct from silence, and legitimate phrases such as farewells are not blacklisted.
+- TTS requires an installed non-network voice; missing voices display setup/retry. Playback/stop is race-safe and suppresses self-transcription, including replay. No transcript logging or microphone recording persistence is added.
+- Room dialogue history is the last screen section in voice and text modes. Searchable language dropdowns, minimum 48 dp controls, one scroll owner and adaptive layout remain required.
+- Existing Silero bundle provenance is corrected to v6.2. Optional Whisper Small Q5_1 is downloaded to SAF and verified before being preferred over Base. Larger model accuracy/latency are measured, not assumed.
+- Acoustic speaker identification, bundled Piper, object detection and Moondream description require separate artifact/license/runtime/device gates. Unverified integration stays PENDING/UNAVAILABLE; neither language labels nor OCR are advertised as substitutes.
+
+Implementation and acceptance are traced in `architecture/TECH-SPEC-VOICE-TRANSLATION.md` and `architecture/VOICE-MODEL-PROVENANCE.md`.

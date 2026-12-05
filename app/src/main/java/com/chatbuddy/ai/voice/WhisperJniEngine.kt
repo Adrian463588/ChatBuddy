@@ -12,10 +12,14 @@ import com.chatbuddy.domain.model.VoiceTranscript
 import java.io.BufferedInputStream
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -32,6 +36,7 @@ class WhisperJniEngine @Inject constructor(
 ) : WhisperEngine {
     private val loadMutex = Mutex()
     private val inferenceMutex = Mutex()
+    private val requests = AtomicLong()
 
     @Volatile
     private var loaded = false
@@ -44,7 +49,10 @@ class WhisperJniEngine @Inject constructor(
     override suspend fun ensureLoaded(): AppResult<Unit> = loadMutex.withLock {
         withContext(Dispatchers.IO) {
             val artifact = try {
-                manifest.read().firstOrNull { it.id == WHISPER_ARTIFACT_ID }
+                val artifacts = manifest.read()
+                val small = artifacts.firstOrNull { it.id == WHISPER_SMALL_ARTIFACT_ID }
+                if (small != null && modelStore.finalFile(small) != null) small
+                else artifacts.firstOrNull { it.id == WHISPER_ARTIFACT_ID }
             } catch (error: Exception) {
                 return@withContext AppResult.Error("Whisper model manifest could not be read.", error)
             } ?: return@withContext AppResult.Error("Whisper model manifest entry is missing")
@@ -75,14 +83,25 @@ class WhisperJniEngine @Inject constructor(
         }
         if (samples.isEmpty()) return@flow
 
-        val text = try {
+        val result = try {
             inferenceMutex.withLock {
                 currentCoroutineContext().ensureActive()
                 if (!isReady) {
-                    return@withLock null
+                    return@withLock WhisperDecodeResult(WhisperDecodeResult.ERROR, "", "")
                 }
-                withContext(Dispatchers.Default) {
-                    WhisperNative.nativeTranscribe(samples, languageTag)
+                coroutineScope {
+                    val request = requests.incrementAndGet()
+                    val decoding = async(Dispatchers.Default) {
+                        currentCoroutineContext().ensureActive()
+                        WhisperNative.nativeTranscribe(samples, languageTag, partial, request)
+                    }
+                    try {
+                        decoding.await()
+                    } catch (cancellation: CancellationException) {
+                        WhisperNative.nativeCancel(request)
+                        withContext(NonCancellable) { decoding.join() }
+                        throw cancellation
+                    }
                 }
             }
         } catch (cancellation: CancellationException) {
@@ -90,12 +109,20 @@ class WhisperJniEngine @Inject constructor(
         } catch (error: Exception) {
             emit(VoiceTranscript.Failed("Whisper transcription failed: ${safeMessage(error)}"))
             return@flow
+        } catch (error: LinkageError) {
+            emit(VoiceTranscript.Failed("The Whisper runtime is unavailable on this device."))
+            return@flow
         }
 
         currentCoroutineContext().ensureActive()
-        val cleanText = text?.trim().orEmpty()
-        if (cleanText.isNotBlank()) {
-            emit(if (partial) VoiceTranscript.Partial(cleanText) else VoiceTranscript.Final(cleanText))
+        when (result.status) {
+            WhisperDecodeResult.SPEECH -> {
+                val text = result.text.trim()
+                emit(if (partial) VoiceTranscript.Partial(text) else VoiceTranscript.Final(text, result.languageTag))
+            }
+            WhisperDecodeResult.NO_SPEECH -> emit(VoiceTranscript.NoSpeech)
+            WhisperDecodeResult.CANCELLED -> throw CancellationException("Whisper decoding was cancelled")
+            else -> emit(VoiceTranscript.Failed("Whisper could not decode the audio. Try speaking again."))
         }
     }
 
@@ -114,7 +141,7 @@ class WhisperJniEngine @Inject constructor(
     private suspend fun loadFromDurableStorage(artifact: ModelArtifact): AppResult<Unit> {
         val source = modelStore.finalFile(artifact)
             ?: return AppResult.Error(
-                "Download Whisper Base Q5_1 in Settings before using live translation"
+                "Download a Whisper Base or Small multilingual model in Settings before using live translation"
             )
         if (modelStore.fileLength(source) != artifact.sizeBytes) {
             return AppResult.Error("Whisper model size does not match its manifest")
@@ -244,6 +271,7 @@ class WhisperJniEngine @Inject constructor(
 
     companion object {
         private const val WHISPER_ARTIFACT_ID = "whisper-base-q5-1"
+        private const val WHISPER_SMALL_ARTIFACT_ID = "whisper-small-q5-1"
         private const val VERIFY_BUFFER_BYTES = 1024 * 1024
         private const val HEX = "0123456789abcdef"
         private val SHA256_PATTERN = Regex("[0-9a-f]{64}")

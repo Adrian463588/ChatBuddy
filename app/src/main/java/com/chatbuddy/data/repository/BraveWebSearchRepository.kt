@@ -12,7 +12,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.security.MessageDigest
@@ -111,14 +110,6 @@ class BraveWebSearchRepository @Inject constructor(
                 AppResult.Error("Brave Search could not be completed", error)
             }
         }
-
-    private fun String.isSafeExternalHttps(): Boolean {
-        val url = toHttpUrlOrNull() ?: return false
-        return url.scheme == "https" &&
-            url.host.isNotBlank() &&
-            url.username.isEmpty() &&
-            url.password.isEmpty()
-    }
 
     private fun stableId(value: String): String = MessageDigest.getInstance("SHA-256")
         .digest(value.toByteArray())

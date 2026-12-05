@@ -3,6 +3,7 @@ package com.chatbuddy.presentation.translate
 import com.chatbuddy.domain.model.AppResult
 import com.chatbuddy.domain.model.LanguageOption
 import com.chatbuddy.domain.model.LiveSpeaker
+import com.chatbuddy.domain.model.LiveConversationTurn
 import com.chatbuddy.domain.model.LiveTranslationPhase
 import com.chatbuddy.domain.model.TranslationModelStatus
 import com.chatbuddy.domain.model.TranslationProviderKind
@@ -130,7 +131,7 @@ class TranslationViewModelTest {
     }
 
     @Test
-    fun autoTurnTakingTogglesAndSwitchesSpeakersAutomatically() = runTest {
+    fun automaticModeUsesDetectedLanguageAndDoesNotForceAnotherSpeaker() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val repository = RecordingTranslationRepository(modelReady = true)
         val voiceRepo = RecordingVoiceRepository(maxTurns = 1)
@@ -146,7 +147,8 @@ class TranslationViewModelTest {
 
         assertEquals(1, viewModel.state.value.conversationTurns.size)
         assertEquals(LiveSpeaker.SPEAKER_A, viewModel.state.value.conversationTurns.first().speaker)
-        assertEquals(LiveSpeaker.SPEAKER_B, viewModel.state.value.activeSpeaker)
+        assertEquals(LiveSpeaker.SPEAKER_A, viewModel.state.value.activeSpeaker)
+        assertEquals("auto", voiceRepo.lastInputLanguage)
         assertEquals(LiveTranslationPhase.Listening, viewModel.state.value.livePhase)
     }
 
@@ -164,6 +166,7 @@ class TranslationViewModelTest {
 
         viewModel.stopLiveTranslation()
         viewModel.toggleLiveTranslation()
+        releaseFirstTurn.complete(Unit) // Let the cancelled session finish cleanup before a new recorder.
         advanceUntilIdle()
 
         assertEquals("translated: new", viewModel.state.value.liveTranslation?.text)
@@ -230,6 +233,189 @@ class TranslationViewModelTest {
         assertTrue(voiceRepo.stopSpeakingCalls > 0)
     }
 
+    @Test
+    fun noSpeechNeverReachesTheTranslationProvider() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val translation = RecordingTranslationRepository(true)
+        val voice = ControlledVoiceRepository(listOf(VoiceTranscript.Listening, VoiceTranscript.NoSpeech))
+        val model = TranslationViewModel(translation, voice, EmptyHistoryRepository())
+        advanceUntilIdle()
+        model.startLiveTranslation()
+        advanceUntilIdle()
+        assertEquals(0, translation.translateCalls)
+        assertTrue(model.state.value.conversationTurns.isEmpty())
+        model.stopLiveTranslation()
+    }
+
+    @Test
+    fun automaticTwoWayDirectionUsesLanguageWithoutRestartingTheMicrophone() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val voice = ControlledVoiceRepository(listOf(
+            VoiceTranscript.Final("Halo", "id"),
+            VoiceTranscript.Final("Sampai jumpa", "id"),
+            VoiceTranscript.Final("I like music", "en")
+        ))
+        val model = TranslationViewModel(RecordingTranslationRepository(true), voice, EmptyHistoryRepository())
+        advanceUntilIdle()
+        model.setAutoTurnTaking(true)
+        model.startLiveTranslation()
+        advanceUntilIdle()
+        assertEquals(listOf("id", "id", "en"), model.state.value.conversationTurns.map { it.sourceLanguage })
+        assertEquals(1, voice.captureCalls)
+        assertEquals("auto", voice.inputLanguage)
+        model.stopLiveTranslation()
+    }
+
+    @Test
+    fun uncertainLanguageIsNotFalselyAssignedOrTranslated() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val translation = RecordingTranslationRepository(true)
+        val model = TranslationViewModel(translation,
+            ControlledVoiceRepository(listOf(VoiceTranscript.Final("bonjour", "fr"))), EmptyHistoryRepository())
+        advanceUntilIdle()
+        model.setAutoTurnTaking(true)
+        model.startLiveTranslation()
+        advanceUntilIdle()
+        assertEquals(0, translation.translateCalls)
+        assertTrue(model.state.value.liveError!!.contains("uncertain"))
+        model.stopLiveTranslation()
+    }
+
+    @Test
+    fun replayExceptionBecomesActionableStateInsteadOfForceClose() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val voice = ControlledVoiceRepository(emptyList(), speechFailure = true)
+        val model = TranslationViewModel(RecordingTranslationRepository(true), voice, EmptyHistoryRepository())
+        advanceUntilIdle()
+        model.replayTurnSpeech(sampleTurn("one"))
+        advanceUntilIdle()
+        assertTrue(model.state.value.voiceSetupRequired)
+        assertTrue(model.state.value.liveError!!.contains("playback failed"))
+        assertEquals(null, model.state.value.activePlaybackId)
+    }
+
+    @Test
+    fun stopAndReplacementReplayCannotClearTheNewPlaybackIdentity() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val voice = ControlledVoiceRepository(emptyList(), waitForStop = true)
+        val model = TranslationViewModel(RecordingTranslationRepository(true), voice, EmptyHistoryRepository())
+        advanceUntilIdle()
+        model.replayTurnSpeech(sampleTurn("one"))
+        runCurrent()
+        assertEquals("one:translation", model.state.value.activePlaybackId)
+        model.stopSpeaking()
+        model.replayTurnSpeech(sampleTurn("two"))
+        runCurrent()
+        assertEquals("two:translation", model.state.value.activePlaybackId)
+        model.setLiveSpeakTranslation(false)
+        runCurrent()
+        assertEquals(null, model.state.value.activePlaybackId)
+        assertTrue(voice.stopCalls > 0)
+    }
+
+    @Test
+    fun replacementCaptureWaitsForAnOlderGracefulFinish() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val releaseFinish = CompletableDeferred<Unit>()
+        val voice = ControlledVoiceRepository(listOf(VoiceTranscript.Listening), delayedFinish = releaseFinish)
+        val model = TranslationViewModel(RecordingTranslationRepository(true), voice, EmptyHistoryRepository())
+        advanceUntilIdle()
+        model.startLiveTranslation(LiveSpeaker.SPEAKER_A)
+        runCurrent()
+        model.toggleSpeaker(LiveSpeaker.SPEAKER_A)
+        runCurrent()
+        assertTrue(voice.finishStarted)
+        try {
+            model.startLiveTranslation(LiveSpeaker.SPEAKER_B)
+            runCurrent()
+            assertEquals("A late platform finish must not touch a new recorder", 1, voice.captureCalls)
+            releaseFinish.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(2, voice.captureCalls)
+            assertEquals("id", voice.inputLanguage)
+        } finally {
+            releaseFinish.complete(Unit)
+            model.stopLiveTranslation()
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun editingOrClearingTextStopsThePreviousPlaybackAndInvalidatesItsResult() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val voice = ControlledVoiceRepository(emptyList(), waitForStop = true)
+        val model = TranslationViewModel(RecordingTranslationRepository(true), voice, EmptyHistoryRepository())
+        advanceUntilIdle()
+        model.setTranslateMode(TranslateMode.TEXT_INPUT)
+        model.setSourceText("First request")
+        advanceUntilIdle()
+        for (nextInput in listOf("Updated request", "")) {
+            assertTrue(model.state.value.result != null)
+            model.replayTurnSpeech(sampleTurn("text-replay"))
+            runCurrent()
+            assertEquals("text-replay:translation", model.state.value.activePlaybackId)
+            val previousStopCount = voice.stopCalls
+            model.setSourceText(nextInput)
+            runCurrent()
+            assertEquals(null, model.state.value.activePlaybackId)
+            assertEquals(null, model.state.value.result)
+            assertTrue(voice.stopCalls > previousStopCount)
+            advanceUntilIdle()
+        }
+    }
+
+    @Test
+    fun stopPlaybackFailureIsShownInsteadOfSilentlyDiscarded() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val voice = ControlledVoiceRepository(emptyList(), stopFailure = true)
+        val model = TranslationViewModel(RecordingTranslationRepository(true), voice, EmptyHistoryRepository())
+        advanceUntilIdle()
+        model.stopSpeaking()
+        advanceUntilIdle()
+        assertEquals("Audio output could not stop", model.state.value.liveError)
+    }
+
+    private fun sampleTurn(id: String) = LiveConversationTurn(
+        id = id, speaker = LiveSpeaker.SPEAKER_B, sourceText = "halo", translatedText = "hello",
+        sourceLanguage = "id", targetLanguage = "en"
+    )
+
+    private class ControlledVoiceRepository(
+        private val events: List<VoiceTranscript>,
+        private val speechFailure: Boolean = false,
+        private val waitForStop: Boolean = false,
+        private val delayedFinish: CompletableDeferred<Unit>? = null,
+        private val stopFailure: Boolean = false
+    ) : VoiceRepository {
+        var captureCalls = 0
+        var stopCalls = 0
+        var inputLanguage: String? = null
+        var finishStarted = false
+        override suspend fun finishTranscription(): AppResult<Unit> {
+            finishStarted = true
+            delayedFinish?.let { withContext(NonCancellable) { it.await() } }
+            return AppResult.Success(Unit)
+        }
+        override suspend fun capabilities(languageTag: String): AppResult<VoiceCapabilities> =
+            AppResult.Success(VoiceCapabilities(true, true, "Installed offline test voice"))
+        override fun transcribe(languageTag: String): Flow<VoiceTranscript> = flow {
+            captureCalls++
+            inputLanguage = languageTag
+            events.forEach { emit(it) }
+            awaitCancellation()
+        }
+        override suspend fun speak(text: String, languageTag: String): AppResult<Unit> {
+            if (speechFailure) throw IllegalStateException("Engine failed")
+            if (waitForStop) awaitCancellation()
+            return AppResult.Success(Unit)
+        }
+        override suspend fun stopSpeaking(): AppResult<Unit> {
+            stopCalls++
+            if (stopFailure) return AppResult.Error("Audio output could not stop")
+            return AppResult.Success(Unit)
+        }
+    }
+
     private class RecordingTranslationRepository(
         private var modelReady: Boolean
     ) : TranslationRepository {
@@ -284,6 +470,7 @@ class TranslationViewModelTest {
         var lastSpokenText: String? = null
         var lastSpokenLanguage: String? = null
         var stopSpeakingCalls = 0
+        var lastInputLanguage: String? = null
 
         override suspend fun capabilities(languageTag: String): AppResult<VoiceCapabilities> =
             AppResult.Success(
@@ -295,10 +482,12 @@ class TranslationViewModelTest {
             )
 
         override fun transcribe(languageTag: String): Flow<VoiceTranscript> = flow {
+            lastInputLanguage = languageTag
+            emit(VoiceTranscript.Listening)
             if (turns < maxTurns) {
                 turns += 1
                 emit(VoiceTranscript.Partial("hello"))
-                emit(VoiceTranscript.Final("hello"))
+                emit(VoiceTranscript.Final("hello", if (languageTag == "auto") "en" else languageTag))
             }
             awaitCancellation()
         }

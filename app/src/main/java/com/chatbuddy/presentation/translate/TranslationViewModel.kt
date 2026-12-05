@@ -15,6 +15,9 @@ import com.chatbuddy.domain.model.VoiceTranscript
 import com.chatbuddy.domain.repository.TranslationRepository
 import com.chatbuddy.domain.repository.TranslationHistoryRepository
 import com.chatbuddy.domain.repository.VoiceRepository
+import com.chatbuddy.domain.usecase.resolveConversationDirection
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -39,8 +42,8 @@ enum class TranslateMode {
 }
 
 enum class SayMiConversationMode {
-    FREE_TALK,      // Mode Bicara Bebas (Continuous hands-free auto turn-taking)
-    TOUCH_TWO_WAY   // Mode Earphone + Ponsel (Manual tap-to-speak dual mic)
+    FREE_TALK,      // Continuous language detection; never blindly alternate speakers.
+    TOUCH_TWO_WAY   // One microphone, two explicit language directions.
 }
 
 data class TranslationUiState(
@@ -70,6 +73,9 @@ data class TranslationUiState(
     val activeSpeaker: LiveSpeaker? = null,
     val conversationTurns: List<LiveConversationTurn> = emptyList(),
     val activePlayingAudioText: String? = null,
+    val activePlaybackId: String? = null,
+    val voiceSetupRequired: Boolean = false,
+    val liveFinishing: Boolean = false,
     val history: List<TranslationHistoryEntry> = emptyList(),
     val historyError: String? = null
 )
@@ -86,6 +92,10 @@ class TranslationViewModel @Inject constructor(
     private var translationJob: Job? = null
     private var modelJob: Job? = null
     private var liveJob: Job? = null
+    private var finishJob: Job? = null
+    private var playbackJob: Job? = null
+    private var playbackStopJob: Job? = null
+    private val playbackGeneration = AtomicLong(0L)
     private val translationGeneration = AtomicLong(0L)
     private val modelGeneration = AtomicLong(0L)
     private val liveGeneration = AtomicLong(0L)
@@ -160,7 +170,11 @@ class TranslationViewModel @Inject constructor(
     }
 
     fun setSourceText(value: String) {
-        _state.update { it.copy(sourceText = value, error = null) }
+        if (_state.value.sourceText == value) return
+        // The previous translation/utterance no longer belongs to the edited input.
+        // Stop it before replacing the text so playback cannot lose its Stop action.
+        if (_state.value.activePlaybackId != null) stopSpeaking()
+        _state.update { it.copy(sourceText = value, result = null, error = null) }
         scheduleTranslation()
     }
 
@@ -179,30 +193,21 @@ class TranslationViewModel @Inject constructor(
 
     fun setLiveSpeakTranslation(enabled: Boolean) {
         _state.update { it.copy(liveSpeakTranslation = enabled) }
+        if (!enabled) stopSpeaking()
     }
 
     fun setAutoTurnTaking(enabled: Boolean) {
-        _state.update {
-            it.copy(
-                autoTurnTaking = enabled,
-                sayMiMode = if (enabled) SayMiConversationMode.FREE_TALK else SayMiConversationMode.TOUCH_TWO_WAY
-            )
-        }
+        setSayMiMode(if (enabled) SayMiConversationMode.FREE_TALK else SayMiConversationMode.TOUCH_TWO_WAY)
     }
 
     fun setSayMiMode(mode: SayMiConversationMode) {
-        _state.update {
-            it.copy(
-                sayMiMode = mode,
-                autoTurnTaking = (mode == SayMiConversationMode.FREE_TALK)
-            )
-        }
+        if (_state.value.sayMiMode == mode) return
+        stopLiveTranslationInternal(clearError = true)
+        _state.update { it.copy(sayMiMode = mode, autoTurnTaking = mode == SayMiConversationMode.FREE_TALK) }
     }
 
     fun setTranslateMode(mode: TranslateMode) {
-        if (_state.value.translateMode != mode && mode == TranslateMode.TEXT_INPUT) {
-            stopLiveTranslation()
-        }
+        if (_state.value.translateMode != mode) stopLiveTranslation()
         _state.update { it.copy(translateMode = mode) }
     }
 
@@ -212,7 +217,7 @@ class TranslationViewModel @Inject constructor(
 
     fun clearHistory() {
         viewModelScope.launch {
-            when (val result = historyRepository.clear()) {
+            when (val result = safeOperation("Unable to clear translation history.") { historyRepository.clear() }) {
                 is AppResult.Success -> _state.update { it.copy(historyError = null) }
                 is AppResult.Error -> _state.update { it.copy(historyError = result.message) }
                 AppResult.Loading -> Unit
@@ -221,22 +226,28 @@ class TranslationViewModel @Inject constructor(
     }
 
     fun toggleLiveTranslation() {
-        val current = _state.value
-        if (current.liveEnabled || current.liveChecking || current.livePhase == LiveTranslationPhase.Starting) {
-            stopLiveTranslation()
-        } else {
-            startLiveTranslation(LiveSpeaker.SPEAKER_A)
-        }
+        if (_state.value.liveEnabled) finishLiveTurn()
+        else if (_state.value.liveChecking) stopLiveTranslation()
+        else startLiveTranslation()
     }
 
     fun toggleSpeaker(speaker: LiveSpeaker) {
         val current = _state.value
-        if ((current.liveEnabled || current.liveChecking || current.livePhase == LiveTranslationPhase.Starting) &&
-            current.activeSpeaker == speaker
-        ) {
-            stopLiveTranslation()
-        } else {
-            startLiveTranslation(speaker)
+        if (current.liveEnabled && current.activeSpeaker == speaker) finishLiveTurn()
+        else if (current.liveChecking && current.activeSpeaker == speaker) stopLiveTranslation()
+        else startLiveTranslation(speaker)
+    }
+
+    /** Mic-button completion preserves the final spoken words. Navigation cancels immediately. */
+    private fun finishLiveTurn() {
+        if (_state.value.liveFinishing) return
+        val session = liveGeneration.get()
+        _state.update { it.copy(liveFinishing = true) }
+        finishJob = viewModelScope.launch {
+            val result = safeOperation("Unable to finish microphone capture.") { voiceRepository.finishTranscription() }
+            if (result is AppResult.Error) {
+                updateLive(session) { it.copy(liveError = result.message, liveFinishing = false) }
+            }
         }
     }
 
@@ -245,220 +256,191 @@ class TranslationViewModel @Inject constructor(
     }
 
     fun replayTurnSpeech(turn: LiveConversationTurn, speakTranslation: Boolean = true) {
-        val textToSpeak = if (speakTranslation) turn.translatedText else turn.sourceText
-        val langToSpeak = if (speakTranslation) turn.targetLanguage else turn.sourceLanguage
-        if (textToSpeak.isBlank()) return
-
-        if (_state.value.activePlayingAudioText == textToSpeak) {
-            stopSpeaking()
-            return
-        }
-
-        viewModelScope.launch {
-            _state.update { it.copy(activePlayingAudioText = textToSpeak, liveError = null) }
-            val spoken = voiceRepository.speak(textToSpeak, langToSpeak)
-            _state.update { current ->
-                if (current.activePlayingAudioText == textToSpeak) {
-                    current.copy(
-                        activePlayingAudioText = null,
-                        liveError = if (spoken is AppResult.Error) spoken.message else current.liveError
-                    )
-                } else current
-            }
-        }
+        playSpeech(
+            text = if (speakTranslation) turn.translatedText else turn.sourceText,
+            language = if (speakTranslation) turn.targetLanguage else turn.sourceLanguage,
+            id = turn.id + if (speakTranslation) ":translation" else ":source"
+        )
     }
 
     fun stopSpeaking() {
-        viewModelScope.launch {
-            voiceRepository.stopSpeaking()
-            _state.update { it.copy(activePlayingAudioText = null) }
+        val request = playbackGeneration.incrementAndGet()
+        val previous = playbackJob
+        previous?.cancel()
+        playbackJob = null
+        val previousStop = playbackStopJob
+        playbackStopJob = viewModelScope.launch {
+            previousStop?.join()
+            val stopped = safeOperation("Unable to stop speech playback.") { voiceRepository.stopSpeaking() }
+            if (stopped is AppResult.Error && playbackGeneration.get() == request) {
+                _state.update { it.copy(liveError = stopped.message) }
+            }
+            previous?.join()
+        }
+        _state.update {
+            it.copy(
+                activePlayingAudioText = null, activePlaybackId = null,
+                livePhase = if (it.liveEnabled && it.livePhase == LiveTranslationPhase.Speaking) {
+                    LiveTranslationPhase.Listening
+                } else it.livePhase
+            )
         }
     }
 
-    fun clearConversationSession() {
-        stopSpeaking()
-        _state.update {
-            it.copy(
-                conversationTurns = emptyList(),
-                liveTranscript = "",
-                liveTranslation = null,
-                activePlayingAudioText = null
-            )
+    private fun playSpeech(text: String, language: String, id: String): Job? {
+        if (text.isBlank()) return null
+        if (_state.value.activePlaybackId == id) {
+            stopSpeaking()
+            return null
         }
+        val request = playbackGeneration.incrementAndGet()
+        val previous = playbackJob
+        previous?.cancel()
+        val stopping = playbackStopJob
+        _state.update {
+            it.copy(activePlayingAudioText = text, activePlaybackId = id, liveError = null,
+                livePhase = if (it.liveEnabled) LiveTranslationPhase.Speaking else it.livePhase)
+        }
+        return viewModelScope.launch {
+            try {
+                stopping?.join()
+                previous?.cancelAndJoin()
+                currentCoroutineContext().ensureActive()
+                val spoken = safeOperation("Offline speech playback failed. Check the installed voice.") {
+                    voiceRepository.speak(text, language)
+                }
+                if (playbackGeneration.get() == request) {
+                    _state.update {
+                        it.copy(
+                            liveError = if (spoken is AppResult.Error) spoken.message else it.liveError,
+                            voiceSetupRequired = spoken is AppResult.Error
+                        )
+                    }
+                }
+            } finally {
+                if (playbackGeneration.get() == request) {
+                    _state.update {
+                        it.copy(activePlayingAudioText = null, activePlaybackId = null,
+                            livePhase = if (it.liveEnabled && it.livePhase == LiveTranslationPhase.Speaking) {
+                                LiveTranslationPhase.Listening
+                            } else it.livePhase)
+                    }
+                }
+            }
+        }.also { playbackJob = it }
+    }
+
+    fun clearConversationSession() {
+        stopLiveTranslationInternal(clearError = true)
+        _state.update { it.copy(conversationTurns = emptyList(), liveTranscript = "", liveTranslation = null) }
     }
 
     private fun stopLiveTranslationInternal(clearError: Boolean) {
         liveGeneration.incrementAndGet()
         liveJob?.cancel()
-        liveJob = null
+        finishJob?.cancel()
+        // Keep the cancelled job until its recorder cleanup has finished; the next start joins it.
         stopSpeaking()
         _state.update {
-            it.copy(
-                liveEnabled = false,
-                livePhase = LiveTranslationPhase.Idle,
-                liveChecking = false,
-                activeSpeaker = null,
-                activePlayingAudioText = null,
-                liveError = if (clearError) null else it.liveError
-            )
+            it.copy(liveEnabled = false, liveChecking = false, liveFinishing = false,
+                livePhase = LiveTranslationPhase.Idle, activeSpeaker = null,
+                liveError = if (clearError) null else it.liveError)
         }
     }
 
     fun startLiveTranslation(speaker: LiveSpeaker = LiveSpeaker.SPEAKER_A) {
-        val current = _state.value
-        when {
-            current.sourceLanguage.isBlank() || current.targetLanguage.isBlank() -> {
-                _state.update {
-                    it.copy(
-                        liveEnabled = false,
-                        livePhase = LiveTranslationPhase.Error,
-                        liveError = "Select source and target languages first."
-                    )
+        val initial = _state.value
+        val validation = when {
+            initial.sourceLanguage.isBlank() || initial.targetLanguage.isBlank() ||
+                initial.sourceLanguage == initial.targetLanguage -> "Choose two different languages."
+            initial.modelChecking || initial.modelDownloading -> "Wait for the offline language packs to finish preparing."
+            !initial.modelReady -> "Download the selected offline language packs first."
+            else -> null
+        }
+        if (validation != null) {
+            _state.update { it.copy(liveEnabled = false, livePhase = LiveTranslationPhase.Error, liveError = validation) }
+            return
+        }
+        val session = liveGeneration.incrementAndGet()
+        val previous = liveJob
+        previous?.cancel()
+        val previousFinish = finishJob
+        previousFinish?.cancel()
+        stopSpeaking()
+        val stopping = playbackStopJob
+        val automatic = initial.sayMiMode == SayMiConversationMode.FREE_TALK
+        val input = if (automatic) "auto" else if (speaker == LiveSpeaker.SPEAKER_B) initial.targetLanguage else initial.sourceLanguage
+        val output = if (speaker == LiveSpeaker.SPEAKER_B) initial.sourceLanguage else initial.targetLanguage
+        _state.update {
+            it.copy(liveChecking = true, liveEnabled = false, liveFinishing = false,
+                activeSpeaker = if (automatic) null else speaker, livePhase = LiveTranslationPhase.Starting,
+                liveError = null, liveTranscript = "", liveTranslation = null, voiceSetupRequired = false)
+        }
+        liveJob = viewModelScope.launch {
+            try {
+                previous?.cancelAndJoin()
+                previousFinish?.cancelAndJoin()
+                stopping?.join()
+                val readiness = safeOperation("The offline voice provider is unavailable.") {
+                    voiceRepository.capabilities(output)
                 }
-            }
-            current.modelChecking || current.modelDownloading -> _state.update {
-                it.copy(
-                    liveEnabled = false,
-                    livePhase = LiveTranslationPhase.Error,
-                    liveError = "Wait for the offline translation pack to finish preparing."
-                )
-            }
-            !current.modelReady -> _state.update {
-                it.copy(
-                    liveEnabled = false,
-                    livePhase = LiveTranslationPhase.Error,
-                    liveError = "Download the selected offline language pack before starting live translation."
-                )
-            }
-            else -> {
-                val session = liveGeneration.incrementAndGet()
-                val previousJob = liveJob
-                liveJob?.cancel()
-                val inputLang = if (speaker == LiveSpeaker.SPEAKER_B) current.targetLanguage else current.sourceLanguage
-                val outputLang = if (speaker == LiveSpeaker.SPEAKER_B) current.sourceLanguage else current.targetLanguage
-                liveJob = viewModelScope.launch {
-                    runCatching { previousJob?.cancelAndJoin() }
-                    voiceRepository.stopSpeaking()
-                    updateLive(session, allowIdle = true) {
-                        it.copy(
-                            liveChecking = true,
-                            liveEnabled = false,
-                            activeSpeaker = speaker,
-                            livePhase = LiveTranslationPhase.Starting,
-                            liveError = null,
-                            liveTranscript = "",
-                            liveTranslation = null,
-                            activePlayingAudioText = null
-                        )
-                    }
-
-                    val capabilitiesResult = try {
-                        voiceRepository.capabilities(outputLang)
-                    } catch (cancellation: CancellationException) {
-                        throw cancellation
-                    } catch (error: Throwable) {
-                        AppResult.Error("Voice provider is unavailable.", error)
-                    }
+                val capabilities = (readiness as? AppResult.Success)?.data
+                    ?: error((readiness as? AppResult.Error)?.message ?: "Voice models are still preparing.")
+                if (!capabilities.whisperReady || !capabilities.vadReady) error(capabilities.message)
+                updateLive(session, allowIdle = true) {
+                    it.copy(liveChecking = false, liveEnabled = true, voiceCapabilities = capabilities,
+                        voiceSetupRequired = !capabilities.offlineTtsReady,
+                        liveError = if (it.liveSpeakTranslation && !capabilities.offlineTtsReady) capabilities.message else null)
+                }
+                voiceRepository.transcribe(input).collect { transcript ->
                     currentCoroutineContext().ensureActive()
-                    when (capabilitiesResult) {
-                        is AppResult.Error -> {
-                            updateLive(session, allowIdle = true) {
-                                it.copy(
-                                    liveChecking = false,
-                                    livePhase = LiveTranslationPhase.Error,
-                                    liveError = capabilitiesResult.message
-                                )
+                    if (!isLiveSessionCurrent(session)) return@collect
+                    when (transcript) {
+                        VoiceTranscript.Listening -> updateLive(session) { it.copy(livePhase = LiveTranslationPhase.Listening) }
+                        VoiceTranscript.SpeechStarted -> updateLive(session) {
+                            it.copy(livePhase = LiveTranslationPhase.Transcribing, liveTranscript = "", liveTranslation = null)
+                        }
+                        VoiceTranscript.Decoding -> updateLive(session) { it.copy(livePhase = LiveTranslationPhase.Transcribing) }
+                        VoiceTranscript.NoSpeech -> updateLive(session) {
+                            it.copy(livePhase = LiveTranslationPhase.Listening, liveTranscript = "")
+                        }
+                        is VoiceTranscript.Partial -> updateLive(session) {
+                            it.copy(livePhase = LiveTranslationPhase.Transcribing, liveTranscript = transcript.text)
+                        }
+                        is VoiceTranscript.Failed -> error(transcript.message)
+                        is VoiceTranscript.Final -> {
+                            val direction = if (automatic) {
+                                resolveConversationDirection(transcript.languageTag, initial.sourceLanguage, initial.targetLanguage)
+                            } else {
+                                com.chatbuddy.domain.usecase.ConversationDirection(speaker, input, output)
                             }
-                            return@launch
-                        }
-                        AppResult.Loading -> {
-                            updateLive(session, allowIdle = true) {
-                                it.copy(
-                                    liveChecking = false,
-                                    livePhase = LiveTranslationPhase.Error,
-                                    liveError = "Voice provider is still preparing. Try again."
-                                )
-                            }
-                            return@launch
-                        }
-                        is AppResult.Success -> Unit
-                    }
-                    val capabilities = (capabilitiesResult as AppResult.Success).data
-                    if (!capabilities.whisperReady) {
-                        updateLive(session, allowIdle = true) {
-                            it.copy(
-                                liveChecking = false,
-                                livePhase = LiveTranslationPhase.Error,
-                                voiceCapabilities = capabilities,
-                                liveError = capabilities.message
-                            )
-                        }
-                        return@launch
-                    }
-
-                    updateLive(session, allowIdle = true) {
-                        it.copy(
-                            liveChecking = false,
-                            liveEnabled = true,
-                            activeSpeaker = speaker,
-                            livePhase = LiveTranslationPhase.Listening,
-                            voiceCapabilities = capabilities,
-                            liveError = null
-                        )
-                    }
-
-                    try {
-                        voiceRepository.transcribe(inputLang).collect { transcript ->
-                            if (!isLiveSessionCurrent(session)) return@collect
-                            when (transcript) {
-                                is VoiceTranscript.Partial -> updateLive(session) {
-                                    it.copy(
-                                        livePhase = LiveTranslationPhase.Transcribing,
-                                        liveTranscript = transcript.text,
-                                        liveError = null
-                                    )
+                            if (direction == null) {
+                                updateLive(session) {
+                                    it.copy(livePhase = LiveTranslationPhase.Listening, liveTranscript = transcript.text,
+                                        liveError = "The spoken language is uncertain or outside this pair. Use a language microphone.")
                                 }
-                                is VoiceTranscript.Final -> translateLiveTurn(
-                                    session = session,
-                                    speaker = speaker,
-                                    text = transcript.text,
-                                    sourceLanguage = inputLang,
-                                    targetLanguage = outputLang,
-                                    capabilities = capabilities
-                                )
-                                is VoiceTranscript.Failed -> updateLive(session) {
-                                    it.copy(
-                                        liveEnabled = false,
-                                        livePhase = LiveTranslationPhase.Error,
-                                        liveError = transcript.message
-                                    )
-                                }
+                            } else {
+                                translateLiveTurn(session, direction.speaker, transcript, direction.source, direction.target)
                             }
-                        }
-                        if (currentCoroutineContext().isActive &&
-                            isLiveSessionCurrent(session) &&
-                            _state.value.liveEnabled
-                        ) {
-                            updateLive(session) {
-                                it.copy(
-                                    liveEnabled = false,
-                                    livePhase = LiveTranslationPhase.Error,
-                                    liveError = "Live microphone session ended."
-                                )
-                            }
-                        }
-                    } catch (cancellation: CancellationException) {
-                        throw cancellation
-                    } catch (error: Throwable) {
-                        updateLive(session) {
-                            it.copy(
-                                liveEnabled = false,
-                                livePhase = LiveTranslationPhase.Error,
-                                liveError = error.message ?: "Live translation stopped unexpectedly."
-                            )
                         }
                     }
                 }
+                if (isLiveSessionCurrent(session)) {
+                    updateLive(session, allowIdle = true) {
+                        it.copy(liveEnabled = false, liveChecking = false, liveFinishing = false,
+                            livePhase = LiveTranslationPhase.Idle, activeSpeaker = null)
+                    }
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Exception) {
+                updateLive(session, allowIdle = true) {
+                    it.copy(liveEnabled = false, liveChecking = false, liveFinishing = false,
+                        livePhase = LiveTranslationPhase.Error, liveError = error.message ?: "The microphone session failed.")
+                }
+            } finally {
+                // Await cancellation of this session's playback without touching a newer replay.
+                if (isLiveSessionCurrent(session) && _state.value.livePhase == LiveTranslationPhase.Error) stopSpeaking()
             }
         }
     }
@@ -466,113 +448,52 @@ class TranslationViewModel @Inject constructor(
     private suspend fun translateLiveTurn(
         session: Long,
         speaker: LiveSpeaker,
-        text: String,
+        transcript: VoiceTranscript.Final,
         sourceLanguage: String,
-        targetLanguage: String,
-        capabilities: VoiceCapabilities
+        targetLanguage: String
     ) {
+        val text = transcript.text.replace(Regex("<\\|[^>]*\\|>"), "").trim().take(12_000)
+        if (text.isBlank()) return
+        updateLive(session) {
+            it.copy(activeSpeaker = speaker, livePhase = LiveTranslationPhase.Translating, liveTranscript = text,
+                liveTranslation = null, liveError = null)
+        }
+        val request = TranslationRequest(text, sourceLanguage, targetLanguage)
+        val translated = safeOperation("Live translation failed.") { repository.translate(request) }
+        currentCoroutineContext().ensureActive()
         if (!isLiveSessionCurrent(session)) return
-        val cleanText = cleanWhisperOutput(text)
-        if (cleanText.isBlank()) {
-            updateLive(session) { it.copy(livePhase = LiveTranslationPhase.Listening) }
+        if (translated !is AppResult.Success || translated.data.text.isBlank()) {
+            updateLive(session) {
+                it.copy(livePhase = LiveTranslationPhase.Listening,
+                    liveError = (translated as? AppResult.Error)?.message ?: "The translation provider returned no text.")
+            }
             return
         }
+        val turn = LiveConversationTurn(speaker = speaker, sourceText = text,
+            translatedText = translated.data.text, sourceLanguage = sourceLanguage,
+            targetLanguage = targetLanguage, speakerLabel = transcript.speakerLabel)
         updateLive(session) {
-            it.copy(
-                livePhase = LiveTranslationPhase.Translating,
-                liveTranscript = cleanText,
-                liveError = null
-            )
+            it.copy(liveTranslation = translated.data, conversationTurns = (it.conversationTurns + turn).takeLast(100),
+                livePhase = LiveTranslationPhase.Listening)
         }
-
-        val request = TranslationRequest(cleanText, sourceLanguage, targetLanguage)
-        val result = try {
-            repository.translate(request)
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (error: Throwable) {
-            AppResult.Error("Live translation failed.", error)
-        }
+        recordHistory(request, translated.data)
         currentCoroutineContext().ensureActive()
-        when (result) {
-            is AppResult.Success -> {
-                if (result.data.text.isBlank()) {
-                    updateLive(session) {
-                        it.copy(
-                            livePhase = LiveTranslationPhase.Listening,
-                            liveError = "Translation provider returned no text."
-                        )
-                    }
-                    return
-                }
-                val shouldSpeak = isLiveSessionCurrent(session) &&
-                    _state.value.liveSpeakTranslation &&
-                    capabilities.offlineTtsReady
-                val newTurn = LiveConversationTurn(
-                    speaker = speaker,
-                    sourceText = cleanText,
-                    translatedText = result.data.text,
-                    sourceLanguage = sourceLanguage,
-                    targetLanguage = targetLanguage
-                )
-                updateLive(session) {
-                    it.copy(
-                        liveTranslation = result.data,
-                        conversationTurns = it.conversationTurns + newTurn,
-                        livePhase = if (shouldSpeak) {
-                            LiveTranslationPhase.Speaking
-                        } else {
-                            LiveTranslationPhase.Listening
-                        },
-                        liveError = null
-                    )
-                }
-                recordHistory(request, result.data)
-                if (shouldSpeak) {
-                    val spoken = try {
-                        voiceRepository.speak(result.data.text, targetLanguage)
-                    } catch (cancellation: CancellationException) {
-                        throw cancellation
-                    } catch (error: Throwable) {
-                        AppResult.Error("Offline TTS failed.", error)
-                    }
-                    when (spoken) {
-                        is AppResult.Success -> updateLive(session) {
-                            it.copy(livePhase = LiveTranslationPhase.Listening)
-                        }
-                        is AppResult.Error -> updateLive(session) {
-                            it.copy(
-                                livePhase = LiveTranslationPhase.Listening,
-                                liveError = spoken.message
-                            )
-                        }
-                        AppResult.Loading -> updateLive(session) {
-                            it.copy(livePhase = LiveTranslationPhase.Listening)
-                        }
-                    }
-                }
-                if (_state.value.autoTurnTaking && isLiveSessionCurrent(session) && _state.value.liveEnabled) {
-                    val nextSpeaker = if (speaker == LiveSpeaker.SPEAKER_A) LiveSpeaker.SPEAKER_B else LiveSpeaker.SPEAKER_A
-                    delay(350L)
-                    if (_state.value.autoTurnTaking && isLiveSessionCurrent(session) && _state.value.liveEnabled) {
-                        startLiveTranslation(nextSpeaker)
-                    }
-                }
-            }
-            is AppResult.Error -> updateLive(session) {
-                it.copy(
-                    livePhase = LiveTranslationPhase.Listening,
-                    liveError = result.message
-                )
-            }
-            AppResult.Loading -> updateLive(session) {
-                it.copy(
-                    livePhase = LiveTranslationPhase.Listening,
-                    liveError = "Translation provider is still preparing."
-                )
-            }
+        if (_state.value.liveSpeakTranslation && isLiveSessionCurrent(session)) {
+            // Always attempt actual local playback: absent voices must produce an actionable result.
+            playSpeech(turn.translatedText, targetLanguage, turn.id + ":translation")?.join()
         }
     }
+
+    private suspend fun <T> safeOperation(message: String, operation: suspend () -> AppResult<T>): AppResult<T> =
+        try {
+            operation()
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            AppResult.Error(message, error)
+        } catch (error: LinkageError) {
+            AppResult.Error(message, error)
+        }
 
     fun downloadLanguageModels() {
         val current = _state.value
@@ -741,7 +662,7 @@ class TranslationViewModel @Inject constructor(
     private suspend fun recordHistory(request: TranslationRequest, result: TranslationResult) {
         if (request.text.isBlank() || result.text.isBlank()) return
         when (
-            val saved = historyRepository.add(
+            val saved = safeOperation("Unable to save translation history.") { historyRepository.add(
                 TranslationHistoryEntry(
                     sourceText = request.text,
                     translatedText = result.text,
@@ -750,7 +671,7 @@ class TranslationViewModel @Inject constructor(
                     provider = result.provider,
                     createdAtEpochMs = System.currentTimeMillis()
                 )
-            )
+            ) }
         ) {
             is AppResult.Success -> _state.update { it.copy(historyError = null) }
             is AppResult.Error -> _state.update { it.copy(historyError = saved.message) }
@@ -793,98 +714,6 @@ class TranslationViewModel @Inject constructor(
     }
 
     fun speak(text: String, languageTag: String = _state.value.targetLanguage) {
-        if (text.isBlank()) return
-        if (_state.value.activePlayingAudioText == text) {
-            stopSpeaking()
-            return
-        }
-        viewModelScope.launch {
-            _state.update { it.copy(activePlayingAudioText = text, liveError = null) }
-            val spoken = voiceRepository.speak(text, languageTag)
-            _state.update { current ->
-                if (current.activePlayingAudioText == text) {
-                    current.copy(
-                        activePlayingAudioText = null,
-                        liveError = if (spoken is AppResult.Error) spoken.message else current.liveError
-                    )
-                } else current
-            }
-        }
-    }
-
-    private fun cleanWhisperOutput(raw: String): String {
-        // 1. Remove bracket/asterisk annotations (Whisper special tokens like [BLANK_AUDIO], *music*).
-        val withoutBrackets = raw.replace(Regex("\\[.*?\\]|\\(.*?\\)|\\*.*?\\*"), " ").trim()
-
-        // 2. Discard if the remaining content is a single non-alphanumeric character.
-        if (withoutBrackets.length <= 1 && !withoutBrackets.all(Char::isLetterOrDigit)) {
-            return ""
-        }
-
-        val collapsed = withoutBrackets.replace(Regex("\\s+"), " ").trim()
-
-        // 3. Bag-of-Hallucinations filter.
-        // Whisper commonly hallucinates these phrases when fed near-silence or low-SNR audio.
-        // Matched case-insensitively; if the ENTIRE output is one of these phrases, discard it.
-        val lower = collapsed.lowercase()
-        if (HALLUCINATION_PHRASES.any { lower.contains(it) }) {
-            return ""
-        }
-
-        // 4. Repetition-loop detection.
-        // Split into tokens, then check whether any 1- or 2-token sequence repeats ≥4 times
-        // consecutively. This catches the "the the the the" or "Thank you. Thank you." loops.
-        val tokens = collapsed.split(Regex("\\s+")).filter { it.isNotBlank() }
-        if (tokens.size >= 4 && hasRepetitionLoop(tokens, windowSize = 1, minRepeat = 4)) return ""
-        if (tokens.size >= 6 && hasRepetitionLoop(tokens, windowSize = 2, minRepeat = 3)) return ""
-
-        return collapsed
-    }
-
-    /**
-     * Returns true if any n-gram of [windowSize] tokens repeats [minRepeat] or more times
-     * consecutively anywhere in [tokens].
-     */
-    private fun hasRepetitionLoop(tokens: List<String>, windowSize: Int, minRepeat: Int): Boolean {
-        var i = 0
-        while (i <= tokens.size - windowSize * minRepeat) {
-            val gram = tokens.subList(i, i + windowSize)
-            var repeatCount = 1
-            var j = i + windowSize
-            while (j + windowSize <= tokens.size &&
-                tokens.subList(j, j + windowSize) == gram) {
-                repeatCount++
-                j += windowSize
-            }
-            if (repeatCount >= minRepeat) return true
-            i++
-        }
-        return false
-    }
-
-    companion object {
-        /**
-         * Common Whisper hallucination phrases. These are produced when the model receives
-         * silence, very low-amplitude audio, or audio it cannot parse.
-         * All entries are lowercase; matched against the lowercased transcript.
-         */
-        private val HALLUCINATION_PHRASES = setOf(
-            // English
-            "thank you for watching",
-            "thanks for watching",
-            "please subscribe",
-            "like and subscribe",
-            "see you next time",
-            "don't forget to subscribe",
-            "music",
-            "applause",
-            "laughter",
-            // Indonesian
-            "terima kasih telah menonton",
-            "terima kasih sudah menonton",
-            "sampai jumpa",
-            "selamat tinggal",
-            "jangan lupa subscribe",
-        )
+        playSpeech(text, languageTag, "text:$languageTag:$text")
     }
 }

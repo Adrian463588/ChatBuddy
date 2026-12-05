@@ -31,8 +31,8 @@ class LiveOcrTranscriptTest {
             }
         }
 
-        composeRule.onNodeWithText("Live transcript").assertIsDisplayed()
-        composeRule.onNodeWithText("Scanning").assertIsDisplayed()
+        composeRule.onNodeWithText("Live OCR").assertIsDisplayed()
+        composeRule.onNodeWithText("Live AR").assertIsDisplayed()
         composeRule.onNodeWithText("Point the camera at text").assertIsDisplayed()
     }
 
@@ -95,7 +95,7 @@ class LiveOcrTranscriptTest {
         composeRule.onNodeWithText("Stop camera")
             .assertIsDisplayed()
             .performClick()
-        composeRule.onNodeWithText("Translation pack is not ready").assertIsDisplayed()
+        composeRule.onNodeWithText("Offline translation model not ready").assertIsDisplayed()
         composeRule.onNodeWithText("Download translation pack")
             .assertIsDisplayed()
             .performClick()

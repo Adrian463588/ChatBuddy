@@ -6,6 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import com.chatbuddy.domain.model.AppResult
 
 class SileroVadTest {
 
@@ -25,14 +26,13 @@ class SileroVadTest {
     }
 
     @Test
-    fun unreadySileroVadReturnsZeroSpeechProbabilitySafely() {
-        val dummyFrame = FloatArray(SileroVad.FRAME_SIZE) { 0f }
-        val prob = sileroVad.infer(dummyFrame)
-        assertEquals(0f, prob, 0.0001f)
+    fun unavailableVadReturnsAnErrorInsteadOfPretendingSilence() {
+        val result = sileroVad.infer(FloatArray(SileroVad.FRAME_SIZE))
+        assertTrue(result is AppResult.Error)
     }
 
     @Test
-    fun constantsMatchSileroV5Specification() {
+    fun constantsMatchThePinnedSileroStreamingSpecification() {
         assertEquals(512, SileroVad.FRAME_SIZE)
         assertEquals(64, SileroVad.CONTEXT_SIZE)
         assertEquals(16_000, SileroVad.SAMPLE_RATE)
