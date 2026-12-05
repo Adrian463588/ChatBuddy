@@ -12,7 +12,9 @@ import com.chatbuddy.domain.repository.ModelRepository
 import com.chatbuddy.domain.repository.PersonaRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -47,6 +49,8 @@ class ChatViewModel @Inject constructor(
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val events: SharedFlow<String> = _events.asSharedFlow()
+    private var streamJob: Job? = null
+    private val streamGeneration = AtomicLong(0L)
 
     fun activateDefaultPersona() {
         if (_state.value.personaActionInProgress) return
@@ -112,6 +116,39 @@ class ChatViewModel @Inject constructor(
     fun setAllowWebFallback(enabled: Boolean) = _state.update { it.copy(allowWebFallback = enabled) }
     fun clearError() = _state.update { it.copy(errorMessage = null) }
 
+    fun stopStreaming() {
+        streamGeneration.incrementAndGet()
+        streamJob?.cancel()
+        streamJob = null
+        _state.update { current ->
+            val last = current.messages.lastOrNull()
+            val cleaned = if (last != null && last.role == ChatMessage.Role.ASSISTANT && last.text.isBlank()) {
+                current.messages.dropLast(1)
+            } else {
+                current.messages
+            }
+            current.copy(
+                streaming = false,
+                webSearching = false,
+                messages = cleaned
+            )
+        }
+    }
+
+    fun clearChat() {
+        streamGeneration.incrementAndGet()
+        streamJob?.cancel()
+        streamJob = null
+        _state.update {
+            it.copy(
+                messages = emptyList(),
+                streaming = false,
+                webSearching = false,
+                errorMessage = null
+            )
+        }
+    }
+
     fun send() {
         val current = _state.value
         val text = current.input.trim()
@@ -126,6 +163,8 @@ class ChatViewModel @Inject constructor(
             }
             current.streaming -> return
         }
+        val generation = streamGeneration.incrementAndGet()
+        streamJob?.cancel()
         _state.update {
             it.copy(
                 input = "",
@@ -135,7 +174,7 @@ class ChatViewModel @Inject constructor(
                 messages = it.messages + ChatMessage(UUID.randomUUID().toString(), ChatMessage.Role.USER, text)
             )
         }
-        viewModelScope.launch {
+        streamJob = viewModelScope.launch {
             try {
                 chatRepository.stream(
                     ChatRequest(
@@ -146,6 +185,7 @@ class ChatViewModel @Inject constructor(
                         history = current.messages.takeLast(MAX_HISTORY_MESSAGES)
                     )
                 ).collect { event ->
+                    if (streamGeneration.get() != generation) return@collect
                     when (event) {
                         ChatStreamEvent.Started -> Unit
                         ChatStreamEvent.WebSearchStarted -> _state.update { it.copy(webSearching = true) }
@@ -173,25 +213,33 @@ class ChatViewModel @Inject constructor(
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (error: Exception) {
-                val last = _state.value.messages.lastOrNull()
-                if (last == null || last.role != ChatMessage.Role.ASSISTANT || last.text.isBlank()) {
-                    removeAssistantDraft()
+                if (streamGeneration.get() == generation) {
+                    val last = _state.value.messages.lastOrNull()
+                    if (last == null || last.role != ChatMessage.Role.ASSISTANT || last.text.isBlank()) {
+                        removeAssistantDraft()
+                    }
+                    val message = "Chat failed: ${error.message ?: "unknown error"}"
+                    _state.update {
+                        it.copy(
+                            streaming = false,
+                            webSearching = false,
+                            errorMessage = message
+                        )
+                    }
+                    _events.emit(message)
                 }
-                val message = "Chat failed: ${error.message ?: "unknown error"}"
-                _state.update {
-                    it.copy(
-                        streaming = false,
-                        webSearching = false,
-                        errorMessage = message
-                    )
-                }
-                _events.emit(message)
             } finally {
-                if (currentCoroutineContext().isActive) {
+                if (currentCoroutineContext().isActive && streamGeneration.get() == generation) {
                     _state.update { it.copy(streaming = false, webSearching = false) }
                 }
             }
         }
+    }
+
+    override fun onCleared() {
+        streamGeneration.incrementAndGet()
+        streamJob?.cancel()
+        super.onCleared()
     }
 
     private fun appendAssistant(token: String) = _state.update { current ->

@@ -1,10 +1,19 @@
 package com.chatbuddy.data.repository
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 
 internal class WebResponseTooLargeException : IOException("Web response exceeded the safety limit")
+
+internal fun String.isSafeExternalHttps(): Boolean {
+    val url = trim().toHttpUrlOrNull() ?: return false
+    return url.scheme == "https" &&
+        url.host.isNotBlank() &&
+        url.username.isEmpty() &&
+        url.password.isEmpty()
+}
 
 internal fun Response.readBoundedBody(maxBytes: Long): String {
     val responseBody = body ?: throw IOException("Web response returned no data")

@@ -21,7 +21,7 @@ class DeepWebScraper @Inject constructor(
         .build()
 
     suspend fun scrape(url: String): ScrapedPage? = withContext(Dispatchers.IO) {
-        if (!url.startsWith("http://") && !url.startsWith("https://")) return@withContext null
+        if (!url.isSafeExternalHttps()) return@withContext null
         try {
             val request = Request.Builder()
                 .url(url)
@@ -54,7 +54,9 @@ class DeepWebScraper @Inject constructor(
                     String(bytes, Charsets.UTF_8)
                 } ?: return@withContext null
 
-                extractContent(body, response.request.url.toString())
+                val finalUrl = response.request.url.toString()
+                if (!finalUrl.isSafeExternalHttps()) return@withContext null
+                extractContent(body, finalUrl)
             }
         } catch (_: Exception) {
             null

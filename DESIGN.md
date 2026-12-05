@@ -538,3 +538,14 @@ NavHost (AppNavGraph)
 - Scrollable content: keyboard navigation support
 - Camera screens: announce OCR result ke accessibility service
 - Download progress: announce completion via accessibility announcement
+
+## 13. Travel conversation screen amendment — 2026-10-07
+
+Translate is voice-first, with text available through an input-mode dropdown. Render one adaptive scroll owner in this order: mode, searchable language selectors/swap, required language-pack setup, microphone controls/status, actionable voice errors, current transcript/translation, and saved history **last**.
+
+- Manual mode exposes one microphone button per language; automatic mode exposes one start/stop action. No decorative mode/device/offline chips or duplicated title.
+- Status follows actual recorder/VAD/Whisper/translation/TTS events. No animated waveform claiming live sound where no measurement exists. Status must remain readable without motion.
+- Source and translation are selectable. Copy/replay/stop controls have explicit labels and 48 dp minimum targets; playback identity is per turn/action, not text equality.
+- Stack pairs on narrow windows or large font scales; use paired columns where space permits and cap content at 600 dp. Keep controls reachable in portrait/landscape.
+- Stable list keys preserve history reading position. Transcript updates must not force scrolling away from older dialogue.
+- System offline-voice settings and model setup are real actions; permission/provider failures are inline and retryable. A connected headset is not labeled as independently routed TWS microphones.

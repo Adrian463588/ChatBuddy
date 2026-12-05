@@ -144,7 +144,7 @@ internal fun LiveOcrTranscript(
 
             if (transcript.isBlank()) {
                 Text(
-                    text = "Point camera at text for Google Lens translation",
+                    text = "Point the camera at text",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -238,7 +238,7 @@ private fun LiveTranscriptStatus(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = "Google Lens",
+            text = "Live OCR",
             style = MaterialTheme.typography.labelLarge
         )
         Spacer(modifier = Modifier.width(8.dp))

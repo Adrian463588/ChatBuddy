@@ -50,7 +50,7 @@ class BingWebSearchRepository @Inject constructor(
                     if (!response.isSuccessful) {
                         return@withContext AppResult.Error("Bing search failed with HTTP ${response.code}")
                     }
-                    val html = response.body?.string().orEmpty()
+                    val html = response.readBoundedBody(MAX_RESPONSE_BYTES)
                     if (html.isBlank()) {
                         return@withContext AppResult.Success(emptyList())
                     }
@@ -59,9 +59,10 @@ class BingWebSearchRepository @Inject constructor(
                     val retrievedAt = System.currentTimeMillis()
 
                     // Deep-scrape top results for rich context
-                    val evidenceList = rawResults.mapIndexed { index, raw ->
+                    val evidenceList = rawResults.mapNotNull { raw ->
                         val scraped = deepWebScraper.scrape(raw.url)
-                        val finalUrl = scraped?.finalUrl?.takeIf { it.isNotBlank() } ?: raw.url
+                        val finalUrl = scraped?.finalUrl?.takeIf { it.isSafeExternalHttps() } ?: raw.url
+                        if (!finalUrl.isSafeExternalHttps()) return@mapNotNull null
                         val finalTitle = scraped?.title?.takeIf { it.isNotBlank() } ?: raw.title
                         val finalContent = scraped?.content?.takeIf { it.length > 80 } ?: raw.snippet
                         val finalExcerpt = scraped?.excerpt?.takeIf { it.isNotBlank() } ?: raw.snippet
@@ -106,13 +107,14 @@ class BingWebSearchRepository @Inject constructor(
             val snippet = if (pMatcher.find()) cleanHtml(pMatcher.group(1).orEmpty()) else ""
 
             val targetUrl = when {
-                rawUrl.startsWith("http://") || rawUrl.startsWith("https://") -> rawUrl
-                citeUrl.startsWith("http://") || citeUrl.startsWith("https://") -> citeUrl
-                citeUrl.isNotBlank() -> "https://${citeUrl.substringBefore(' ')}"
+                rawUrl.isSafeExternalHttps() -> rawUrl
+                citeUrl.isSafeExternalHttps() -> citeUrl
+                citeUrl.isNotBlank() && !citeUrl.startsWith("http://", ignoreCase = true) ->
+                    "https://${citeUrl.substringBefore(' ')}"
                 else -> continue
             }
 
-            if (rawTitle.isNotBlank() && targetUrl.isNotBlank()) {
+            if (rawTitle.isNotBlank() && targetUrl.isSafeExternalHttps()) {
                 results.add(RawResult(url = targetUrl, title = rawTitle, snippet = snippet))
             }
         }
@@ -148,6 +150,7 @@ class BingWebSearchRepository @Inject constructor(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private const val MIN_QUERY_LENGTH = 2
         private const val MAX_RESULTS = 4
+        private const val MAX_RESPONSE_BYTES = 512L * 1024L
         private const val TITLE_LENGTH = 240
         private const val EXCERPT_LENGTH = 320
         private const val CONTENT_LENGTH = 2400
